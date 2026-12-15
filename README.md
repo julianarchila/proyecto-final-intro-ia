@@ -1,6 +1,6 @@
 # Un harness durable y portable para agentes de larga duración
 
-Proyecto final de IA.
+Proyecto final de intro a IA.
 
 **Autor:** Julián Archila
 
