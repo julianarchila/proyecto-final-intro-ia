@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>Un harness durable para agentes de IA</title>
+    <style>
+      @page { size: A4; margin: 17mm 21mm 17mm; }
+      @font-face { font-family: Geist; src: url("geist.woff2") format("woff2"); font-weight: 100 900; }
+      * { box-sizing: border-box; }
+      body { margin: 0; color: #232323; font: 9.6pt/1.42 Geist, Arial, sans-serif; font-synthesis: none; }
+      h1, h2 { margin: 0; line-height: 1.14; letter-spacing: -0.03em; color: #111; font-weight: 500; }
+      h1 { font-size: 21pt; margin-bottom: 8px; text-wrap: balance; }
+      h2 { font-size: 12.5pt; margin: 15px 0 6px; break-after: avoid; }
+      p { margin: 0 0 7px; text-wrap: pretty; }
+      strong { font-weight: 600; }
+      .byline { color: #606060; margin-bottom: 14px; }
+      h3 { font-size: 10pt; font-weight: 600; margin: 10px 0 3px; break-after: avoid; }
+      figure { margin: 10px 0 11px; break-inside: avoid; }
+      figure svg { display: block; width: 100%; font-family: Geist, Arial, sans-serif; }
+      figcaption, caption { color: #606060; font-size: 8.6pt; text-align: left; }
+      figcaption { margin-top: 5px; }
+      caption { caption-side: top; margin-bottom: 4px; }
+      table { width: 100%; font-size: 8.6pt; border-collapse: collapse; line-height: 1.3; margin: 9px 0 11px; break-inside: avoid; }
+      th { text-align: left; font-weight: 600; border-bottom: 1.2px solid #232323; padding: 3px 8px 3px 0; }
+      td { border-bottom: 1px solid #ddd; padding: 3px 8px 3px 0; vertical-align: top; }
+      code { font: 0.9em ui-monospace, Menlo, monospace; }
+      pre { margin: 8px 0 4px; padding: 7px 10px; background: #f5f5f3; border-radius: 4px; font: 7.9pt/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+      pre b { font-weight: 400; background: #fff1b8; }
+      .ref { font-size: 8.6pt; margin-bottom: 3px; padding-left: 1.9em; text-indent: -1.9em; }
+      a { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <h1>Un harness durable y portable para agentes de larga duración</h1>
+    <p class="byline">Julián Archila</p>
+
+    <h2>Resumen</h2>
+    <p>
+      Los agentes de IA están pasando de responder un mensaje a trabajar durante horas, esperar días una aprobación o
+      vivir meses en un canal de mensajería, muchas veces sin una persona que los vigile. El proceso que los ejecuta
+      no vive tanto. Este trabajo presenta <em>effect-durable-harness</em>, una librería para construir agentes que
+      sobreviven a su proceso. El agente continúa donde iba cuando el proceso muere, espera sin consumir cómputo,
+      conserva un historial más grande que su memoria y coordina subagentes. La librería además es portable, porque
+      su núcleo no depende de ninguna plataforma y hoy corre en dos. Describimos qué necesita un agente de larga
+      duración, la arquitectura que lo resuelve y las aplicaciones construidas con ella.
+    </p>
+
+    <h2>Introducción</h2>
+    <p>
+      Un agente basado en un modelo de lenguaje es un bucle. El modelo propone una acción, un programa la ejecuta y
+      le devuelve el resultado. Ese programa se llama <em>harness</em>. Arma el contexto del modelo, ejecuta las
+      herramientas y registra lo ocurrido. Los primeros agentes respondían en segundos dentro de una petición. Los
+      actuales revisan un repositorio durante horas, hacen seguimiento a un cliente durante una semana o atienden un
+      canal de un equipo durante años, y lo hacen cada vez más sin una persona pendiente de ellos.
+    </p>
+    <p>
+      Ese cambio de escala rompe un supuesto. El bucle vive en un proceso, y un proceso se reinicia con cada
+      despliegue, se cae por un error o lo retira la plataforma cuando lleva un rato sin actividad. Una tarea de
+      varios días atraviesa muchas de esas interrupciones. Un agente es durable si, cuando su proceso muere y arranca otro, continúa donde iba, sin que nadie escriba "continúa" y sin perder resultados de herramientas ni respuestas a medias.
+    </p>
+    <p>
+      Sobrevivir a una caída es solo una parte. Un agente de larga duración también pasa la mayor parte del tiempo
+      esperando, acumula más historial del que cabe en memoria o en el contexto del modelo, atiende a varias
+      personas que se conectan y desconectan, y delega trabajo en otros agentes. Si además está atado a un
+      proveedor de nube, moverlo es reescribirlo.
+    </p>
+    <p>
+      El objetivo del proyecto fue diseñar y construir un harness [1] que resuelva esas necesidades una sola vez,
+      de modo que quien escribe un agente escriba solo sus herramientas y sus instrucciones, y pueda desplegarlo en más de una plataforma.
+    </p>
+
+    <h2>Metodología</h2>
+    <p>
+      Partimos de lo que necesita un agente de larga duración y asignamos a cada necesidad un mecanismo (tabla 1).
+      Después ubicamos cada mecanismo en la capa que puede garantizarlo (figura 1).
+    </p>
+    <table>
+      <caption>Tabla 1. Lo que necesita un agente de larga duración y el mecanismo que lo cubre.</caption>
+      <thead><tr><th>Necesidad</th><th>Mecanismo</th></tr></thead>
+      <tbody>
+        <tr><td>Continuar después de que el proceso muere</td><td>Cada paso se guarda antes de empezar el siguiente; el trabajo en curso son tareas con un punto de control por fase</td></tr>
+        <tr><td>No repetir una acción externa</td><td>La intención se guarda antes de ejecutar; cada herramienta declara si se puede repetir y recibe una clave estable</td></tr>
+        <tr><td>Esperar horas o días</td><td>Tareas dormidas hasta una hora o una señal, sin proceso en memoria</td></tr>
+        <tr><td>Despertar sin que nadie escriba</td><td>Una alarma por conversación, armada antes de cada escritura</td></tr>
+        <tr><td>Un historial que crece sin límite</td><td>Entradas inmutables en SQLite, leídas por ventanas; compactación para el contexto del modelo</td></tr>
+        <tr><td>Varias personas conectadas</td><td>Un solo dueño por conversación, cola de mensajes y una vista en vivo que se reanuda al reconectar</td></tr>
+        <tr><td>Delegar trabajo</td><td>Subagentes como conversaciones que pertenecen a una llamada; cancelación de abajo hacia arriba</td></tr>
+        <tr><td>Cambiar de plataforma</td><td>Un núcleo sin dependencias de plataforma y un adaptador por plataforma</td></tr>
+      </tbody>
+    </table>
+    <figure>
+      <svg viewBox="0 0 620 118" role="img" aria-label="Capas del sistema">
+        <g font-size="9.5" fill="#232323">
+          <g fill="none" stroke="#9a9a9a"><rect x="1" y="1" width="618" height="24" rx="4" /><rect x="1" y="31" width="618" height="24" rx="4" /><rect x="1" y="61" width="618" height="24" rx="4" /><rect x="1" y="91" width="618" height="24" rx="4" /></g>
+          <g font-weight="600"><text x="12" y="17">Agente</text><text x="12" y="47">Núcleo del harness</text><text x="12" y="77">Host</text><text x="12" y="107">Actor de la plataforma</text></g>
+          <g fill="#555"><text x="150" y="17">herramientas, instrucciones y modelo, agrupados en extensiones</text><text x="150" y="47">historial, tareas, turno del agente, documentos; no conoce la plataforma</text><text x="150" y="77">alarma, conexión con los clientes, ciclo de vida de la instancia</text><text x="150" y="107">una instancia por conversación, con su propio SQLite y una alarma</text></g>
+        </g>
+      </svg>
+      <figcaption>Figura 1. Capas del sistema.</figcaption>
+    </figure>
+
+    <h3>Un actor por conversación</h3>
+    <p>
+      En el modelo de actores, cada actor tiene identidad y estado propio, y atiende sus mensajes de uno en uno.
+      Plataformas como Cloudflare Durable Objects [2] ofrecen actores con una base de datos SQLite por instancia y
+      una alarma que la plataforma dispara aunque la instancia ya no esté en memoria. El harness usa un actor por
+      conversación. Una sola instancia lee y escribe ese historial, así que dos mensajes simultáneos no producen
+      dos respuestas en paralelo, y la plataforma puede sacar la instancia de memoria cuando no hay trabajo.
+    </p>
+
+    <h3>Historial y estado</h3>
+    <p>
+      Todo el estado está en el SQLite del actor. El historial es una lista de entradas que no se modifican, como
+      un mensaje del usuario, una respuesta del modelo o el resultado de una herramienta. El contexto que recibe el
+      modelo no se guarda, se calcula a partir de las entradas. Eso permite compactar sin borrar. Cuando el
+      historial ya no cabe en la ventana del modelo, una tarea lo resume y añade una entrada que marca dónde empieza
+      el contexto activo. El historial completo sigue disponible, y la interfaz lo lee por ventanas en lugar de
+      cargarlo entero. Bifurcar una conversación tampoco copia entradas, porque la conversación nueva apunta a la
+      entrada de la que parte.
+    </p>
+    <p>
+      El estado que sí cambia, como la respuesta que el modelo está escribiendo o la cola de mensajes, vive en
+      documentos tipados. Cada cambio se guarda como una diferencia pequeña, y esas mismas diferencias son lo que
+      reciben los clientes conectados.
+    </p>
+
+    <h3>El trabajo como tareas</h3>
+    <p>
+      Todo lo que hace el agente es una tarea, una máquina de estados con fases. Al terminar una fase la tarea
+      guarda en qué fase queda y con qué datos, en una transacción. Una tarea puede estar lista, en ejecución,
+      esperando a otras tareas, dormida hasta una hora o una señal, o terminada. Si una instancia arranca y
+      encuentra una tarea "en ejecución", sabe que la instancia anterior murió, y la tarea repite la fase de su
+      último punto de control. Las tareas tienen versión, de modo que un despliegue puede migrar las que estaban a
+      medias.
+    </p>
+    <p>
+      El turno del agente son dos tipos de tarea. La generación arma el contexto, consulta al modelo y guarda su
+      respuesta. Si la respuesta pide herramientas, crea una tarea por llamada y espera. Cuando terminan, una nueva
+      generación continúa. Un mensaje que llega durante el turno queda en una cola. Según lo que pida quien lo
+      envía, se entrega al terminar el turno o se intercala después de la ronda de herramientas en curso, para
+      corregir el rumbo del agente sin cancelarlo.
+    </p>
+
+    <h3>Acciones externas</h3>
+    <p>
+      Una herramienta que cobra, envía un correo o crea un recurso no se puede deshacer desde el harness. Antes de
+      ejecutarla, la llamada guarda su intención. Si una instancia nueva encuentra una intención sin resultado, no
+      puede saber si el efecto ocurrió, y aplica lo que declaró quien escribió la herramienta. Una acción repetible
+      se ejecuta otra vez con los mismos argumentos y la misma clave, que el servicio externo puede usar para
+      reconocerla. Una acción no repetible no se ejecuta, y el modelo recibe un resultado que dice que quedó en
+      duda.
+    </p>
+
+    <h3>Esperar y despertar</h3>
+    <p>
+      Una herramienta o una tarea puede dormir hasta una hora o hasta recibir una señal, por ejemplo la aprobación
+      de una persona. Dormir es un estado guardado y no un proceso detenido, así que una espera de tres días cuesta
+      una fila en la base de datos (figura 2). Para despertar, el host arma la alarma del actor antes de guardar
+      cualquier cambio que deje trabajo vivo. Si la instancia muere, la alarma dispara, la plataforma crea otra
+      instancia y las tareas continúan.
+    </p>
+    <figure>
+      <svg viewBox="0 0 620 78" role="img" aria-label="Una conversación a lo largo de cuatro días">
+        <g font-size="8.8" fill="#232323">
+          <line x1="10" y1="40" x2="610" y2="40" stroke="#bbb" stroke-dasharray="3 4" />
+          <g fill="#2e7d5b"><rect x="10" y="33" width="26" height="14" rx="2" /><rect x="150" y="33" width="9" height="14" rx="2" /><rect x="168" y="33" width="20" height="14" rx="2" /><rect x="430" y="33" width="24" height="14" rx="2" /><rect x="560" y="33" width="14" height="14" rx="2" /></g>
+          <g text-anchor="middle"><text x="23" y="24">mensaje</text><text x="159" y="24">caída y alarma</text><text x="300" y="24" fill="#777">espera una aprobación</text><text x="442" y="24">señal</text><text x="567" y="24">seguimiento programado</text></g>
+          <g text-anchor="middle" fill="#777"><text x="23" y="66">lunes</text><text x="167" y="66">martes</text><text x="442" y="66">jueves</text><text x="567" y="66">viernes</text></g>
+        </g>
+      </svg>
+      <figcaption>Figura 2. Una conversación de varios días. La instancia solo existe en memoria en los tramos verdes; el resto del tiempo el agente es estado guardado y una alarma.</figcaption>
+    </figure>
+
+    <h3>Subagentes y clientes</h3>
+    <p>
+      Un subagente es una conversación cuya dueña es la llamada a herramienta que la creó. Tareas y conversaciones
+      forman un árbol, y cancelar una conversación cancela todo lo que cuelga de ella desde las hojas hacia arriba.
+      El trabajo marcado como de fondo queda fuera de esa cancelación y sigue cuando el turno termina.
+    </p>
+    <p>
+      Las personas se conectan por WebSocket. Cada cliente recibe una foto del estado y después las diferencias de
+      cada cambio guardado, incluido el texto que el modelo va generando. Si la conexión se cae o la instancia sale
+      de memoria, el cliente reconecta, pide solo lo que le falta y reenvía las órdenes sin respuesta con el mismo
+      identificador, que el servidor reconoce para no aplicarlas dos veces.
+    </p>
+
+    <h3>Portabilidad</h3>
+    <p>
+      El núcleo no importa nada de ninguna plataforma. Necesita un almacenamiento SQL y un servicio que hable con
+      el modelo. El host está escrito contra una interfaz de nueve miembros que describe lo que debe ofrecer un
+      actor, entre ellos la base de datos, la alarma, una forma de mantenerse en memoria mientras hay trabajo y las
+      conexiones. Llevar el agente a otra plataforma es escribir esa interfaz. El código del agente no cambia.
+    </p>
+
+    <h2>Resultados</h2>
+    <p>
+      El resultado del proyecto es la librería, publicada en la versión 0.2.1 [1]. Tiene seis paquetes: el núcleo,
+      el formato de diferencias de los documentos, el host, dos adaptadores de plataforma y la conexión con los
+      modelos. El adaptador de Cloudflare ocupa 87 líneas. El segundo adaptador es para Rivet, una plataforma de
+      actores de código abierto, y con él la misma aplicación de chat corre en las dos plataformas sin cambios en
+      el agente.
+    </p>
+    <p>
+      Sobre la librería se construyeron cuatro aplicaciones, y cada una ejercita una parte distinta del diseño
+      (tabla 2).
+    </p>
+    <table>
+      <caption>Tabla 2. Aplicaciones construidas con el harness y lo que ejercita cada una.</caption>
+      <thead><tr><th>Aplicación</th><th>Qué hace</th><th>Qué ejercita</th></tr></thead>
+      <tbody>
+        <tr><td>Chat multijugador</td><td>Varias personas conversan con un agente en la misma sala, con una interfaz web</td><td>Dueño único, cola de mensajes, vista en vivo, reconexión</td></tr>
+        <tr><td>Seguimiento</td><td>Responde por un webhook externo y envía un recordatorio si el contacto calla durante horas</td><td>Tareas dormidas, alarma, entrega externa con clave estable</td></tr>
+        <tr><td>Soporte</td><td>Atiende tickets de una tienda, reembolsa pedidos y escala a una persona</td><td>Acciones no repetibles, tareas en segundo plano, servicios propios de la aplicación</td></tr>
+        <tr><td>Chat en Rivet</td><td>El chat anterior sobre otra plataforma</td><td>Portabilidad</td></tr>
+      </tbody>
+    </table>
+    <p>
+      En las cuatro, el código del agente son herramientas, instrucciones y la elección del modelo. Ninguna
+      contiene registro de pasos, reintentos, bloqueos, colas ni planificadores. Esa era la meta del diseño.
+    </p>
+
+    <h2>Conclusiones</h2>
+    <p>
+      Un agente de larga duración necesita más que reiniciarse bien. Necesita esperar sin costo, despertar solo,
+      cargar un historial que crece sin límite, atender a varias personas y delegar trabajo. Un actor por
+      conversación y un núcleo que guarda cada paso como una tarea cubren todas esas necesidades con las mismas
+      piezas, y eso es lo que permite que el autor del agente no las programe. Separar el núcleo de la plataforma
+      hace que el mismo agente se pueda mover de una nube a otra escribiendo un adaptador.
+    </p>
+    <p>
+      Como trabajo futuro queda completar un entorno aislado y portable para que las herramientas ejecuten código
+      y manejen archivos, sumar adaptadores para más plataformas y medir el costo de operar agentes durante
+      semanas en producción.
+    </p>
+
+    <h2>Referencias</h2>
+    <p class="ref">[1] J. Archila, "effect-durable-harness," versión 0.2.1, 2026. [En línea]. Disponible: https://github.com/julianarchila/effect-durable-harness</p>
+    <p class="ref">[2] Cloudflare, "What are Durable Objects?," Cloudflare Docs. [En línea]. Disponible: https://developers.cloudflare.com/durable-objects/concepts/what-are-durable-objects/</p>
+    <p class="ref">[3] Earendil Works, "Pi Durable," 2026. [En línea]. Disponible: https://github.com/earendil-works/pi/tree/main/packages/durable</p>
+    <p class="ref">[4] Vercel Labs, "fx," 2026. [En línea]. Disponible: https://github.com/vercel-labs/fx</p>
+  </body>
+</html>
